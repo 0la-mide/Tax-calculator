@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Nigeria Tax Calculator (2026 rules)</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
+    body { font-family: 'Poppins', sans-serif; }
+    .tax-bracket { transition: all 0.3s ease; }
+    .tax-bracket:hover { transform: translateY(-3px); box-shadow: 0 10px 15px -3px rgba(0,0,0,.1); }
+    .progress-bar { transition: width 1s ease-in-out; }
+    .floating-label { position: relative; }
+    .floating-label input:focus ~ label,
+    .floating-label input:not(:placeholder-shown) ~ label {
+      top: -10px; left: 10px; font-size: 12px; background: white; padding: 0 5px; color: #3b82f6;
+    }
+    .input-help { font-size: 12px; color: #64748b; }
+    .tooltip-icon { cursor: pointer; color: #3b82f6; }
+    .tooltip-box {
+      visibility: hidden;
+      width: 250px;
+      background-color: #1e293b;
+      color: #fff;
+      text-align: left;
+      border-radius: 6px;
+      padding: 10px;
+      position: absolute;
+      z-index: 1;
+      bottom: 125%;
+      left: 50%;
+      transform: translateX(-50%);
+      opacity: 0;
+      transition: opacity 0.3s;
+      font-size: 12px;
+      box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
+    }
+    .tooltip-container:hover .tooltip-box {
+      visibility: visible;
+      opacity: 1;
+    }
+    .expandable-section {
+      transition: all 0.3s ease;
+      overflow: hidden;
+    }
+    .expandable-content {
+      max-height: 0;
+      opacity: 0;
+      transition: max-height 0.5s ease, opacity 0.5s ease;
+    }
+    .expandable-section.expanded .expandable-content {
+      max-height: 500px;
+      opacity: 1;
+    }
+  </style>
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-green-50 flex items-center justify-center min-h-screen p-4">
+  <div id="root" class="w-full max-w-3xl"></div>
+
+  <!-- React, ReactDOM, and Babel -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useMemo } = React;
+
+    // =============================
+    // Helpers & Core Tax Functions
+    // =============================
+
+    // Progressive PIT (2026) — use for individuals and for capital gains taxed at PIT rates
+    function calculatePIT(taxableAnnual) {
+      const income = Math.max(0, Number(taxableAnnual) || 0);
+      let tax = 0;
+
+      if (income <= 800_000) {
+        tax = 0;
+      } else if (income <= 3_000_000) {
+        tax = (income - 800_000) * 0.15;
+      } else if (income <= 12_000_000) {
+        tax = 330_000 + (income - 3_000_000) * 0.18;
+      } else if (income <= 25_000_000) {
+        tax = 1_950_000 + (income - 12_000_000) * 0.21;
+      } else if (income <= 50_000_000) {
+        tax = 4_680_000 + (income - 25_000_000) * 0.23;
+      } else {
+        tax = 10_430_000 + (income - 50_000_000) * 0.25;
+      }
+      return tax;
+    }
+
+    // Rent Relief (2026): lower of ₦500k or 20% of actual annual rent paid
+    function rentRelief(annualRent) {
+      const rent = Math.max(0, Number(annualRent) || 0);
+      return Math.min(500_000, 0.20 * rent);
+    }
+
+    // Format currency with Naira symbol
+    function formatCurrency(amount, decimals = 2) {
+      const safe = Number.isFinite(+amount) ? +amount : 0;
+      return `₦${safe.toLocaleString('en-NG', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+    }
+
+    // Clamp helper
+    const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
+
+    // =============================
+    // Individual Calculator (2026)
+    // =============================
+    function calculateIndividual2026({ monthlyIncome, annualRent, extraIncome, capitalGains }) {
+      const monthly = Number(monthlyIncome) || 0;
+      const annualIncome = monthly * 12;
+
+      const extras = Math.max(0, Number(extraIncome) || 0);       // prizes, honoraria, grants, etc.
+      const gains = Math.max(0, Number(capitalGains) || 0);       // taxed at PIT bands alongside income (per 2026 reform)
+
+      const rr = rentRelief(annualRent);
+      const gross = annualIncome + extras + gains;
+      const taxable = Math.max(0, gross - rr);
+
+      const pit = calculatePIT(taxable);
+
+      const effectiveRate = gross > 0 ? (pit / gross) * 100 : 0;
+
+      return {
+        gross,
+        annualIncome,
+        extras,
+        gains,
+        rentRelief: rr,
+        taxable,
+        pit,
+        monthlyTax: pit / 12,
+        effectiveRate
+      };
+    }
+
+    // =============================
+    // Business Calculator (2026)
+    // =============================
+    function calculateBusiness2026({
+      revenue,
+      profit,
+      fixedAssets,
+      isVATRegistered,
+      mneFlag,
+      companyCapitalGains,
+      incentiveCreditAmount
+    }) {
+      const rev = Math.max(0, Number(revenue) || 0);
+      const pft = Number(profit) || 0; // can be negative
+      const assets = Math.max(0, Number(fixedAssets) || 0);
+      const gains = Math.max(0, Number(companyCapitalGains) || 0);
+      const incentiveCredit = Math.max(0, Number(incentiveCreditAmount) || 0);
+
+      // Small company exemption requires BOTH: revenue ≤ ₦100m AND fixed assets ≤ ₦250m
+      const smallCompanyExempt = (rev <= 100_000_000) && (assets <= 250_000_000);
+
+      // Core components
+      let cit = 0, devLevy = 0;
+      if (!smallCompanyExempt && pft > 0) {
+        cit = 0.30 * pft;        // CIT 30%
+        devLevy = 0.04 * pft;    // Development levy 4%
+      }
+      // VAT (if registered), independent of profit
+      const vat = isVATRegistered ? 0.075 * rev : 0;
+
+      // Company CGT at 30% (separate from PIT-style CGT for individuals)
+      const companyCGT = gains > 0 ? 0.30 * gains : 0;
+
+      // Subtotal before incentives
+      let subtotalTax = cit + devLevy + vat + companyCGT;
+
+      // Apply incentive credit (cannot reduce below zero for subtotal excluding VAT)
+      // We apply credit to CIT+Levy+CGT portion; VAT is typically not offset by income tax credits.
+      const taxablePortion = cit + devLevy + companyCGT;
+      const creditApplied = Math.min(incentiveCredit, taxablePortion);
+      const afterCreditDirectTaxes = taxablePortion - creditApplied;
+
+      // Recompose total after credit
+      let totalTax = afterCreditDirectTaxes + vat;
+
+      // Minimum 15% Effective Tax Rate for MNE groups (applies to net income/profit only)
+      // Only applicable if mneFlag is true and profit > 0
+      let mneTopUp = 0;
+      if (mneFlag && pft > 0) {
+        const directTaxesForETR = afterCreditDirectTaxes; // consider only direct taxes against profit (exclude VAT)
+        const currentETR = directTaxesForETR / pft;       // e.g., 0.12 = 12%
+        const minETR = 0.15;
+        if (currentETR < minETR) {
+          mneTopUp = (minETR - currentETR) * pft;
+          totalTax += mneTopUp;
+        }
+      }
+
+      const effectiveRateOnProfit = pft > 0 ? ((totalTax - vat) / pft) * 100 : 0; // ETR excludes VAT
+
+      return {
+        smallCompanyExempt,
+        cit,
+        devLevy,
+        vat,
+        companyCGT,
+        incentiveCreditApplied: creditApplied,
+        mneTopUp,
+        totalTax,
+        effectiveRateOnProfit
+      };
+    }
+
+    // =============================
+    // React Component
+    // =============================
+    function TaxCalculator2026() {
+      const [step, setStep] = useState(1);
+      const [formData, setFormData] = useState({
+        type: "",
+
+        // Individual
+        monthlyIncome: "",
+        annualRent: "",
+        extraIncome: "",
+        capitalGains: "",
+
+        // Business
+        revenue: "",
+        profit: "",
+        fixedAssets: "",
+        isVATRegistered: false,
+        mneFlag: false,
+        companyCapitalGains: "",
+        incentiveCreditAmount: ""
+      });
+      const [expandedSections, setExpandedSections] = useState({
+        individualExtra: false,
+        businessAdvanced: false
+      });
+      const [result, setResult] = useState(null);
+
+      const handleChange = (e) => {
+        const { name, value, type, checked } = e.target;
+        setFormData((prev) => ({
+          ...prev,
+          [name]: (type === "checkbox") ? checked : value
+        }));
+      };
+
+      const toggleSection = (section) => {
+        setExpandedSections(prev => ({
+          ...prev,
+          [section]: !prev[section]
+        }));
+      };
+
+      const nextStep = () => setStep((s) => Math.min(3, s + 1));
+      const prevStep = () => setStep((s) => Math.max(1, s - 1));
+
+      const canProceedStep2 = !!formData.type;
+
+      const canCalculate = useMemo(() => {
+        if (formData.type === "individual") {
+          return (formData.monthlyIncome !== "");
+        } else if (formData.type === "business") {
+          return (formData.revenue !== "" && formData.profit !== "" && formData.fixedAssets !== "");
+        }
+        return false;
+      }, [formData]);
+
+      const calculate = () => {
+        if (formData.type === "individual") {
+          const res = calculateIndividual2026({
+            monthlyIncome: Number(formData.monthlyIncome || 0),
+            annualRent: Number(formData.annualRent || 0),
+            extraIncome: Number(formData.extraIncome || 0),
+            capitalGains: Number(formData.capitalGains || 0)
+          });
+          setResult({ type: "Individual", data: res });
+        } else {
+          const res = calculateBusiness2026({
+            revenue: Number(formData.revenue || 0),
+            profit: Number(formData.profit || 0),
+            fixedAssets: Number(formData.fixedAssets || 0),
+            isVATRegistered: !!formData.isVATRegistered,
+            mneFlag: !!formData.mneFlag,
+            companyCapitalGains: Number(formData.companyCapitalGains || 0),
+            incentiveCreditAmount: Number(formData.incentiveCreditAmount || 0)
+          });
+          setResult({ type: "Business", data: res, snapshot: {
+            revenue: Number(formData.revenue || 0),
+            profit: Number(formData.profit || 0),
+            fixedAssets: Number(formData.fixedAssets || 0),
+            isVATRegistered: !!formData.isVATRegistered,
+            mneFlag: !!formData.mneFlag,
+            companyCapitalGains: Number(formData.companyCapitalGains || 0),
+            incentiveCreditAmount: Number(formData.incentiveCreditAmount || 0)
+          }});
+        }
+        nextStep();
+      };
+
+      const resetAll = () => {
+        setStep(1);
+        setFormData({
+          type: "",
+          monthlyIncome: "",
+          annualRent: "",
+          extraIncome: "",
+          capitalGains: "",
+          revenue: "",
+          profit: "",
+          fixedAssets: "",
+          isVATRegistered: false,
+          mneFlag: false,
+          companyCapitalGains: "",
+          incentiveCreditAmount: ""
+        });
+        setExpandedSections({
+          individualExtra: false,
+          businessAdvanced: false
+        });
+        setResult(null);
+      };
+
+      // Tooltip component
+      const Tooltip = ({ text }) => (
+        <div className="tooltip-container relative inline-block ml-2">
+          <span className="tooltip-icon">
+            <i className="fas fa-info-circle"></i>
+          </span>
+          <div className="tooltip-box">
+            {text}
+          </div>
+        </div>
+      );
+
+      return (
+        <div className="bg-white p-6 rounded-2xl shadow-xl border border-blue-100">
+          <div className="flex items-center justify-center mb-2">
+            <div className="w-12 h-12 bg-blue-600 rounded-full flex items-center justify-center mr-3">
+              <i className="fas fa-calculator text-white text-xl"></i>
+            </div>
+            <h1 className="text-3xl font-bold text-blue-800">Nigeria Tax Calculator — 2026</h1>
+          </div>
+
+          {/* Progress */}
+          <div className="flex mb-6">
+            {[1,2,3].map(i => (
+              <div key={i} className="flex-1 flex items-center">
+                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${i===step ? 'bg-blue-600 text-white' : i<step ? 'bg-green-500 text-white':'bg-gray-300 text-gray-600'}`}>
+                  {i<step ? <i className="fas fa-check"></i> : i}
+                </div>
+                {i<3 && <div className={`flex-1 h-1 ${i<step?'bg-green-500':'bg-gray-300'}`}></div>}
+              </div>
+            ))}
+          </div>
+
+          {/* Step 1 */}
+          {step===1 && (
+            <div className="space-y-4">
+              <h2 className="text-xl font-semibold text-gray-800">Who are you calculating tax for?</h2>
+              <p className="text-gray-600">Select the type that best describes you or your business.</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div
+                  className={`border-2 rounded-xl p-4 cursor-pointer transition-all ${formData.type==='individual' ? 'border-blue-500 bg-blue-50':'border-gray-300 hover:border-blue-300'}`}
+                  onClick={()=>setFormData({...formData, type:'individual'})}
+                >
+                  <div className="flex items-center mb-2">
+                    <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center mr-3">
+                      <i className="fas fa-user text-blue-600"></i>
+                    </div>
+                    <h3 className="font-semibold">Individual</h3>
+                  </div>
+                  <p className="text-sm text-gray-600">For employees, freelancers, and individuals with personal income</p>
+                </div>
+
+                <div
+                  className={`border-2 rounded-xl p-4 cursor-pointer transition-all ${formData.type==='business' ? 'border-blue-500 bg-blue-50':'border-gray-300 hover:border-blue-300'}`}
+                  onClick={()=>setFormData({...formData, type:'business'})}
+                >
+                  <div className="flex items-center mb-2">
+                    <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center mr-3">
+                      <i className="fas fa-building text-blue-600"></i>
+                    </div>
+                    <h3 className="font-semibold">Business</h3>
+                  </div>
+                  <p className="text-sm text-gray-600">For companies, enterprises, and registered businesses</p>
+                </div>
+              </div>
+
+              <div className="flex justify-end mt-6">
+                <button
+                  disabled={!canProceedStep2}
+                  onClick={nextStep}
+                  className="px-6 py-3 bg-blue-600 text-white rounded-lg flex items-center disabled:bg-gray-400 disabled:cursor-not-allowed"
+                >
+                  Next <i className="fas fa-arrow-right ml-2"></i>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 2 - Individual */}
+          {step===2 && formData.type==='individual' && (
+            <div className="space-y-4">
+              <h2 className="text-xl font-semibold text-gray-800">Tell us about your income</h2>
+              <p className="text-gray-600">We'll use this information to calculate your taxes according to 2026 Nigerian tax rules.</p>
+
+              <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                <input type="number" name="monthlyIncome" value={formData.monthlyIncome} onChange={handleChange}
+                  placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                  Your monthly salary or regular income (₦)
+                </label>
+                <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+              </div>
+              <p className="input-help">This is your regular monthly income from employment or business.</p>
+
+              <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                <input type="number" name="annualRent" value={formData.annualRent} onChange={handleChange}
+                  placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                  How much rent do you pay per year? (₦)
+                </label>
+                <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+              </div>
+              <p className="input-help">You may qualify for rent relief - lower of ₦500,000 or 20% of your annual rent.</p>
+
+              {/* Expandable section for additional income */}
+              <div className={`expandable-section ${expandedSections.individualExtra ? 'expanded' : ''}`}>
+                <button 
+                  type="button"
+                  onClick={() => toggleSection('individualExtra')}
+                  className="w-full p-3 bg-gray-100 rounded-lg text-left flex justify-between items-center"
+                >
+                  <span className="font-medium">Do you have any other income sources?</span>
+                  <i className={`fas ${expandedSections.individualExtra ? 'fa-chevron-up' : 'fa-chevron-down'}`}></i>
+                </button>
+                
+                <div className="expandable-content mt-2 space-y-4">
+                  <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                    <input type="number" name="extraIncome" value={formData.extraIncome} onChange={handleChange}
+                      placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                    <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                      Money from prizes, freelance work, or side jobs (₦)
+                    </label>
+                    <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+                  </div>
+                  <Tooltip text="This includes income from awards, freelance projects, consulting, or any other occasional work" />
+
+                  <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                    <input type="number" name="capitalGains" value={formData.capitalGains} onChange={handleChange}
+                      placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                    <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                      Money from selling property or shares (₦)
+                    </label>
+                    <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+                  </div>
+                  <Tooltip text="Profit from selling assets like real estate, stocks, or other investments" />
+                </div>
+              </div>
+
+              {formData.monthlyIncome && (
+                <div className="bg-blue-50 p-4 rounded-lg">
+                  <p className="text-sm text-blue-800">
+                    <i className="fas fa-info-circle mr-2"></i>
+                    Estimated annual income: {formatCurrency((Number(formData.monthlyIncome||0))*12)}
+                  </p>
+                </div>
+              )}
+
+              <div className="flex justify-between mt-6">
+                <button onClick={prevStep} className="px-6 py-3 bg-gray-500 text-white rounded-lg flex items-center">
+                  <i className="fas fa-arrow-left mr-2"></i> Back
+                </button>
+                <button
+                  disabled={!canCalculate}
+                  onClick={calculate}
+                  className="px-6 py-3 bg-blue-600 text-white rounded-lg flex items-center disabled:bg-gray-400 disabled:cursor-not-allowed"
+                >
+                  Calculate <i className="fas fa-calculator ml-2"></i>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 2 - Business */}
+          {step===2 && formData.type==='business' && (
+            <div className="space-y-4">
+              <h2 className="text-xl font-semibold text-gray-800">Business Information</h2>
+              <p className="text-gray-600">Enter your business details for 2026 tax calculation.</p>
+
+              <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                <input type="number" name="revenue" value={formData.revenue} onChange={handleChange}
+                  placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                  Annual Revenue (Total Sales) (₦)
+                </label>
+                <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+              </div>
+              <Tooltip text="Total amount of money your business brought in during the year" />
+
+              <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                <input type="number" name="profit" value={formData.profit} onChange={handleChange}
+                  placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                  Net Profit (Revenue minus Expenses) (₦)
+                </label>
+                <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+              </div>
+              <p className="input-help">If your business didn't make a profit, some taxes may not apply.</p>
+
+              <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                <input type="number" name="fixedAssets" value={formData.fixedAssets} onChange={handleChange}
+                  placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                  Value of Business Property & Equipment (₦)
+                </label>
+                <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+              </div>
+              <p className="input-help">Small businesses may qualify for tax exemptions if revenue ≤ ₦100m and assets ≤ ₦250m.</p>
+
+              <label className="flex items-center p-4 border border-gray-300 rounded-lg hover:bg-blue-50 cursor-pointer">
+                <input type="checkbox" name="isVATRegistered" checked={formData.isVATRegistered} onChange={handleChange}
+                  className="mr-3 h-5 w-5 text-blue-600 rounded"/>
+                <div>
+                  <span className="font-medium">Is your business registered for VAT?</span>
+                  <p className="text-sm text-gray-600">VAT is 7.5% of revenue if registered.</p>
+                </div>
+              </label>
+
+              {/* Expandable section for advanced business options */}
+              <div className={`expandable-section ${expandedSections.businessAdvanced ? 'expanded' : ''}`}>
+                <button 
+                  type="button"
+                  onClick={() => toggleSection('businessAdvanced')}
+                  className="w-full p-3 bg-gray-100 rounded-lg text-left flex justify-between items-center"
+                >
+                  <span className="font-medium">Advanced business options</span>
+                  <i className={`fas ${expandedSections.businessAdvanced ? 'fa-chevron-up' : 'fa-chevron-down'}`}></i>
+                </button>
+                
+                <div className="expandable-content mt-2 space-y-4">
+                  <label className="flex items-center p-4 border border-gray-300 rounded-lg hover:bg-blue-50 cursor-pointer">
+                    <input type="checkbox" name="mneFlag" checked={formData.mneFlag} onChange={handleChange}
+                      className="mr-3 h-5 w-5 text-blue-600 rounded"/>
+                    <div>
+                      <span className="font-medium">Is your business part of a large multinational group?</span>
+                      <p className="text-sm text-gray-600">Large multinational companies may have additional tax requirements.</p>
+                    </div>
+                  </label>
+
+                  <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                    <input type="number" name="companyCapitalGains" value={formData.companyCapitalGains} onChange={handleChange}
+                      placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                    <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                      Profit from selling business assets (₦)
+                    </label>
+                    <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+                  </div>
+
+                  <div className="floating-label relative border border-gray-300 rounded-lg focus-within:border-blue-500">
+                    <input type="number" name="incentiveCreditAmount" value={formData.incentiveCreditAmount} onChange={handleChange}
+                      placeholder=" " className="block p-3 w-full rounded-lg bg-transparent focus:outline-none"/>
+                    <label className="absolute top-3 left-3 text-gray-600 pointer-events-none transition-all">
+                      Tax credits from government incentives (₦)
+                    </label>
+                    <span className="absolute right-3 top-3 text-gray-400">NGN</span>
+                  </div>
+                  <p className="input-help">Enter any tax credits your business qualifies for from government programs.</p>
+                </div>
+              </div>
+
+              <div className="flex justify-between mt-6">
+                <button onClick={prevStep} className="px-6 py-3 bg-gray-500 text-white rounded-lg flex items-center">
+                  <i className="fas fa-arrow-left mr-2"></i> Back
+                </button>
+                <button
+                  disabled={!canCalculate}
+                  onClick={calculate}
+                  className="px-6 py-3 bg-blue-600 text-white rounded-lg flex items-center disabled:bg-gray-400 disabled:cursor-not-allowed"
+                >
+                  Calculate <i className="fas fa-calculator ml-2"></i>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 3 - Results */}
+          {step===3 && result && (
+            <div className="space-y-6">
+              <h2 className="text-2xl font-bold text-center text-blue-800">Your Tax Results</h2>
+
+              {/* Plain English Summary */}
+              <div className="bg-green-50 p-4 rounded-lg border border-green-200">
+                <h3 className="font-semibold text-green-800 flex items-center">
+                  <i className="fas fa-file-alt mr-2"></i> Summary in Plain English
+                </h3>
+                {result.type === "Individual" ? (
+                  <p className="text-sm text-green-700 mt-2">
+                    Based on your information, you will pay about <strong>{formatCurrency(result.data.pit)}</strong> in tax per year,
+                    which is roughly <strong>{formatCurrency(result.data.monthlyTax)}</strong> per month.
+                    This represents about <strong>{result.data.effectiveRate.toFixed(1)}%</strong> of your total income.
+                  </p>
+                ) : (
+                  <p className="text-sm text-green-700 mt-2">
+                    Based on your business information, your estimated total tax is <strong>{formatCurrency(result.data.totalTax)}</strong> per year,
+                    which is roughly <strong>{formatCurrency(result.data.totalTax / 12)}</strong> per month.
+                    {result.data.smallCompanyExempt && " Your business qualifies for small company exemptions."}
+                  </p>
+                )}
+              </div>
+
+              {result.type === "Individual" ? (
+                <div className="bg-blue-50 p-6 rounded-xl">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Annual Income</p>
+                      <p className="text-xl font-semibold">{formatCurrency(result.data.annualIncome)}</p>
+                    </div>
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Extra Income (Annual)</p>
+                      <p className="text-xl font-semibold">{formatCurrency(result.data.extras)}</p>
+                    </div>
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Money from asset sales</p>
+                      <p className="text-xl font-semibold">{formatCurrency(result.data.gains)}</p>
+                    </div>
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Rent Relief Applied</p>
+                      <p className="text-xl font-semibold text-green-700">− {formatCurrency(result.data.rentRelief)}</p>
+                    </div>
+                  </div>
+
+                  <div className="bg-white p-6 rounded-lg shadow-sm mb-4">
+                    <div className="flex justify-between items-center mb-3">
+                      <h3 className="text-lg font-semibold">Tax Payable</h3>
+                      <div className="text-right">
+                        <span className="text-2xl font-bold text-red-600">{formatCurrency(result.data.pit)} / year</span>
+                        <p className="text-sm text-gray-600">≈ {formatCurrency(result.data.monthlyTax)} / month</p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+                      <div><p className="text-sm text-gray-600">Total Income</p><p className="font-semibold">{formatCurrency(result.data.gross)}</p></div>
+                      <div><p className="text-sm text-gray-600">Taxable Amount</p><p className="font-semibold">{formatCurrency(result.data.taxable)}</p></div>
+                      <div><p className="text-sm text-gray-600">Effective Rate</p><p className="font-semibold">{result.data.effectiveRate.toFixed(2)}%</p></div>
+                    </div>
+                    <div className="w-full bg-gray-200 rounded-full h-2.5">
+                      <div className="bg-blue-600 h-2.5 rounded-full" style={{ width: `${clamp(result.data.effectiveRate,0,100)}%` }}></div>
+                    </div>
+                  </div>
+
+                  <div className="bg-yellow-50 p-4 rounded-lg border border-yellow-200">
+                    <h4 className="font-semibold text-yellow-800 flex items-center">
+                      <i className="fas fa-lightbulb mr-2"></i> Note
+                    </h4>
+                    <p className="text-sm text-yellow-700">
+                      2026 rules: rent relief replaces older CRA. Money from selling assets is taxed using the same progressive rates as income.
+                      Actual liability can vary based on specific circumstances and local rules.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-blue-50 p-6 rounded-xl">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Revenue</p>
+                      <p className="text-xl font-semibold">{formatCurrency(result.snapshot.revenue)}</p>
+                    </div>
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Profit</p>
+                      <p className="text-xl font-semibold">{formatCurrency(result.snapshot.profit)}</p>
+                    </div>
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Business Assets</p>
+                      <p className="text-xl font-semibold">{formatCurrency(result.snapshot.fixedAssets)}</p>
+                    </div>
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">VAT Registered</p>
+                      <p className="text-xl font-semibold">{result.snapshot.isVATRegistered ? 'Yes' : 'No'}</p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4 mb-6">
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <div className="flex justify-between items-center">
+                        <div>
+                          <p className="text-sm text-gray-600">Small Business Exemption</p>
+                          <p className={`text-lg font-semibold ${result.data.smallCompanyExempt?'text-green-700':'text-gray-800'}`}>
+                            {result.data.smallCompanyExempt ? 'Eligible' : 'Not eligible'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-white p-4 rounded-lg shadow-sm grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <p className="text-sm text-gray-600">Company Income Tax (30%)</p>
+                        <p className="text-lg font-semibold">{formatCurrency(result.data.cit)}</p>
+                      </div>
+                      <div>
+                        <p className="text-sm text-gray-600">Development Levy (4%)</p>
+                        <p className="text-lg font-semibold">{formatCurrency(result.data.devLevy)}</p>
+                      </div>
+                      <div>
+                        <p className="text-sm text-gray-600">Tax on asset sales (30%)</p>
+                        <p className="text-lg font-semibold">{formatCurrency(result.data.companyCGT)}</p>
+                      </div>
+                      <div>
+                        <p className="text-sm text-gray-600">VAT (7.5% of revenue if registered)</p>
+                        <p className="text-lg font-semibold">{formatCurrency(result.data.vat)}</p>
+                      </div>
+                    </div>
+
+                    <div className="bg-white p-4 rounded-lg shadow-sm">
+                      <p className="text-sm text-gray-600">Tax Incentives Applied</p>
+                      <p className="text-lg font-semibold text-green-700">− {formatCurrency(result.data.incentiveCreditApplied)}</p>
+                    </div>
+
+                    {result.snapshot.mneFlag && (
+                      <div className="bg-white p-4 rounded-lg shadow-sm">
+                        <p className="text-sm text-gray-600">Multinational Company Top-Up Tax</p>
+                        <p className="text-lg font-semibold">{formatCurrency(result.data.mneTopUp)}</p>
+                      </div>
+                    )}
+
+                    <div className="bg-blue-100 p-4 rounded-lg shadow-sm">
+                      <div className="flex justify-between items-center">
+                        <div>
+                          <p className="text-sm text-gray-600">Total Tax Payable</p>
+                          <p className="text-2xl font-bold text-red-600">{formatCurrency(result.data.totalTax)} / year</p>
+                        </div>
+                      </div>
+                      <p className="text-sm text-gray-600 mt-2">≈ {formatCurrency(result.data.totalTax / 12)} / month</p>
+                    </div>
+
+                    <div className="w-full bg-gray-200 rounded-full h-2.5">
+                      <div className="bg-blue-600 h-2.5 rounded-full" style={{ width: `${clamp(result.data.effectiveRateOnProfit,0,100)}%` }}></div>
+                    </div>
+                    <p className="text-sm text-gray-600 mt-2">Effective Tax Rate on Profit (excluding VAT): {result.data.effectiveRateOnProfit.toFixed(2)}%</p>
+                  </div>
+
+                  <div className="bg-yellow-50 p-4 rounded-lg border border-yellow-200">
+                    <h4 className="font-semibold text-yellow-800 flex items-center">
+                      <i className="fas fa-lightbulb mr-2"></i> Note
+                    </h4>
+                    <p className="text-sm text-yellow-700">
+                      VAT is shown separately and is not offset by income-tax credits. Small-company status requires both revenue and asset thresholds.
+                      Multinational companies may have additional tax requirements to ensure a minimum 15% effective rate on profit.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row justify-between gap-3 mt-6">
+                <button
+                  onClick={resetAll}
+                  className="px-6 py-3 bg-green-600 text-white rounded-lg flex items-center justify-center"
+                >
+                  <i className="fas fa-redo mr-2"></i> Calculate Again
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<TaxCalculator2026 />);
+  </script>
+</body>
+</html>
